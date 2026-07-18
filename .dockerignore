@@ -1,0 +1,10 @@
+**/.git
+**/.vs
+**/bin
+**/obj
+**/.cursor
+**/agent-transcripts
+**/*.md
+!README.md
+**/task*.pdf
+**/.gitignore

@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Log Management</title>
+  <style>
+    :root {
+      --bg: #0f1419;
+      --panel: #1a2332;
+      --text: #e7ecf3;
+      --muted: #8b9bb4;
+      --border: #2a3548;
+      --info: #3b82f6;
+      --warn: #f59e0b;
+      --error: #ef4444;
+      --debug: #94a3b8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font-family: Consolas, "Segoe UI", monospace;
+      background: var(--bg); color: var(--text); min-height: 100vh;
+    }
+    header {
+      padding: 1rem 1.25rem; border-bottom: 1px solid var(--border);
+      display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center;
+      justify-content: space-between; background: var(--panel);
+      position: sticky; top: 0; z-index: 10;
+    }
+    h1 { margin: 0; font-size: 1.1rem; font-weight: 600; }
+    .nav a { color: var(--muted); margin-right: 0.75rem; text-decoration: none; }
+    .nav a:hover { color: var(--text); }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+    input, select, button {
+      background: var(--bg); color: var(--text); border: 1px solid var(--border);
+      padding: 0.4rem 0.55rem; border-radius: 4px;
+    }
+    button { cursor: pointer; }
+    button:hover { border-color: var(--muted); }
+    button.danger { border-color: var(--error); color: #fecaca; }
+    #authStatus { font-size: 0.85rem; color: var(--muted); }
+    #authStatus.ok { color: #86efac; }
+    main { padding: 1rem 1.25rem; }
+    .meta { color: var(--muted); margin-bottom: 0.75rem; font-size: 0.85rem; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+    th, td { text-align: left; padding: 0.55rem 0.6rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; position: sticky; top: 64px; background: var(--bg); }
+    tr:hover td { background: #151c27; }
+    .lvl { font-weight: 700; text-transform: uppercase; font-size: 0.75rem; }
+    .lvl.Information, .lvl.Info { color: var(--info); }
+    .lvl.Warning { color: var(--warn); }
+    .lvl.Error, .lvl.Critical { color: var(--error); }
+    .lvl.Debug, .lvl.Trace { color: var(--debug); }
+    .cat { color: var(--muted); max-width: 220px; word-break: break-all; }
+    .msg { white-space: pre-wrap; word-break: break-word; }
+    .ex { color: #fca5a5; font-size: 0.8rem; margin-top: 0.35rem; white-space: pre-wrap; }
+    .empty { color: var(--muted); padding: 2rem 0; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Log Management</h1>
+      <div class="nav">
+        <a href="/">Hub</a>
+        <a href="/swagger">Swagger</a>
+        <a href="/logs.html">Logs</a>
+      </div>
+    </div>
+    <div class="toolbar">
+      <input id="user" value="admin" placeholder="user" style="width:100px" />
+      <input id="pass" type="password" value="Admin@123" placeholder="pass" style="width:110px" />
+      <button id="btnLogin" type="button">Login</button>
+      <span id="authStatus">Not authenticated</span>
+      <select id="level">
+        <option value="">All levels</option>
+        <option value="0">Trace+</option>
+        <option value="1">Debug+</option>
+        <option value="2" selected>Info+</option>
+        <option value="3">Warning+</option>
+        <option value="4">Error+</option>
+      </select>
+      <input id="search" placeholder="Search…" style="width:160px" />
+      <button id="btnRefresh" type="button">Refresh</button>
+      <button id="btnAuto" type="button">Auto: OFF</button>
+      <button id="btnClear" class="danger" type="button">Clear</button>
+    </div>
+  </header>
+
+  <main>
+    <div class="meta" id="meta">—</div>
+    <div id="empty" class="empty">Login then refresh to load logs.</div>
+    <table id="tbl" hidden>
+      <thead>
+        <tr>
+          <th style="width:160px">Time (UTC)</th>
+          <th style="width:90px">Level</th>
+          <th style="width:220px">Category</th>
+          <th>Message</th>
+        </tr>
+      </thead>
+      <tbody id="tbody"></tbody>
+    </table>
+  </main>
+
+  <script>
+    let token = localStorage.getItem('inv_token') || '';
+    let autoTimer = null;
+
+    const authStatus = document.getElementById('authStatus');
+    const tbody = document.getElementById('tbody');
+    const tbl = document.getElementById('tbl');
+    const empty = document.getElementById('empty');
+    const meta = document.getElementById('meta');
+
+    function setAuthUi() {
+      if (token) {
+        authStatus.textContent = 'Authenticated';
+        authStatus.className = 'ok';
+      } else {
+        authStatus.textContent = 'Not authenticated';
+        authStatus.className = '';
+      }
+    }
+    setAuthUi();
+
+    document.getElementById('btnLogin').onclick = async () => {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: document.getElementById('user').value,
+          password: document.getElementById('pass').value
+        })
+      });
+      if (!res.ok) { alert('Login failed'); return; }
+      const body = await res.json();
+      token = body.data?.accessToken || body.data?.AccessToken || '';
+      localStorage.setItem('inv_token', token);
+      setAuthUi();
+      await loadLogs();
+    };
+
+    async function loadLogs() {
+      if (!token) { empty.textContent = 'Login first.'; empty.hidden = false; tbl.hidden = true; return; }
+
+      const level = document.getElementById('level').value;
+      const search = document.getElementById('search').value.trim();
+      const qs = new URLSearchParams({ take: '300' });
+      if (level !== '') qs.set('minLevel', level);
+      if (search) qs.set('search', search);
+
+      const res = await fetch('/api/logs?' + qs.toString(), {
+        headers: { Authorization: 'Bearer ' + token }
+      });
+
+      if (res.status === 401) {
+        token = ''; localStorage.removeItem('inv_token'); setAuthUi();
+        empty.textContent = 'Session expired. Login again.'; empty.hidden = false; tbl.hidden = true;
+        return;
+      }
+
+      const body = await res.json();
+      const data = body.data || {};
+      const items = data.items || [];
+      meta.textContent = `Showing ${items.length} of ${data.total ?? items.length} buffered logs`;
+
+      tbody.innerHTML = '';
+      if (!items.length) {
+        empty.textContent = 'No logs match the filter.'; empty.hidden = false; tbl.hidden = true;
+        return;
+      }
+
+      empty.hidden = true; tbl.hidden = false;
+      for (const e of items) {
+        const tr = document.createElement('tr');
+        const ts = new Date(e.timestamp).toISOString().replace('T', ' ').replace('Z', '');
+        tr.innerHTML = `
+          <td>${ts}</td>
+          <td><span class="lvl ${e.level}">${e.level}</span></td>
+          <td class="cat">${escapeHtml(shortCat(e.category))}</td>
+          <td class="msg">${escapeHtml(e.message)}${e.exception ? `<div class="ex">${escapeHtml(e.exception)}</div>` : ''}</td>`;
+        tbody.appendChild(tr);
+      }
+    }
+
+    function shortCat(c) {
+      const parts = (c || '').split('.');
+      return parts.length > 2 ? parts.slice(-2).join('.') : c;
+    }
+
+    function escapeHtml(s) {
+      return String(s ?? '')
+        .replaceAll('&', '&amp;').replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+    }
+
+    document.getElementById('btnRefresh').onclick = loadLogs;
+    document.getElementById('level').onchange = loadLogs;
+    document.getElementById('search').onkeydown = (e) => { if (e.key === 'Enter') loadLogs(); };
+
+    document.getElementById('btnClear').onclick = async () => {
+      if (!token || !confirm('Clear all buffered logs?')) return;
+      await fetch('/api/logs', { method: 'DELETE', headers: { Authorization: 'Bearer ' + token } });
+      await loadLogs();
+    };
+
+    document.getElementById('btnAuto').onclick = (ev) => {
+      if (autoTimer) {
+        clearInterval(autoTimer); autoTimer = null;
+        ev.target.textContent = 'Auto: OFF';
+      } else {
+        autoTimer = setInterval(loadLogs, 3000);
+        ev.target.textContent = 'Auto: ON';
+        loadLogs();
+      }
+    };
+
+    if (token) loadLogs();
+  </script>
+</body>
+</html>

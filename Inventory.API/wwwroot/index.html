@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Inventory Low-Stock Monitor</title>
+  <style>
+    body { font-family: Segoe UI, sans-serif; margin: 2rem; background: #f6f7f9; color: #222; }
+    h1 { margin-bottom: 0.25rem; }
+    .sub { color: #666; margin-bottom: 1.5rem; }
+    #status { padding: 0.5rem 0.75rem; border-radius: 6px; display: inline-block; margin-bottom: 1rem; }
+    #status.ok { background: #e6f4ea; color: #137333; }
+    #status.bad { background: #fce8e6; color: #c5221f; }
+    ul { list-style: none; padding: 0; }
+    li { background: #fff; border-left: 4px solid #d93025; margin: 0.5rem 0; padding: 0.75rem 1rem; box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+    time { color: #888; font-size: 0.85rem; }
+    .login { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 1rem; align-items: center; }
+    input, button { padding: 0.45rem 0.6rem; }
+  </style>
+</head>
+<body>
+  <h1>Low-stock alerts</h1>
+  <p class="sub">SignalR live feed (JWT required) · <a href="/logs">Log Management</a> · <a href="/swagger">Swagger</a></p>
+
+  <div class="login">
+    <input id="user" value="admin" placeholder="username" />
+    <input id="pass" type="password" value="Admin@123" placeholder="password" />
+    <button id="btnLogin" type="button">Login &amp; Connect</button>
+  </div>
+
+  <div id="status" class="bad">Not connected</div>
+  <ul id="log"></ul>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.7/signalr.min.js"></script>
+  <script>
+    const statusEl = document.getElementById('status');
+    const logEl = document.getElementById('log');
+    let connection;
+
+    document.getElementById('btnLogin').onclick = async () => {
+      statusEl.textContent = 'Logging in…';
+      statusEl.className = 'bad';
+
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: document.getElementById('user').value,
+          password: document.getElementById('pass').value
+        })
+      });
+
+      if (!res.ok) {
+        statusEl.textContent = 'Login failed';
+        return;
+      }
+
+      const data = await res.json();
+      const token = data.data?.accessToken || data.data?.AccessToken || data.accessToken;
+
+      if (!token) {
+        statusEl.textContent = 'Login failed';
+        return;
+      }
+
+      if (connection) await connection.stop();
+
+      connection = new signalR.HubConnectionBuilder()
+        .withUrl('/hubs/notifications?access_token=' + encodeURIComponent(token))
+        .withAutomaticReconnect()
+        .build();
+
+      connection.on('LowStockWarning', (payload) => {
+        const li = document.createElement('li');
+        const when = new Date().toLocaleTimeString();
+        li.innerHTML = `<strong>${payload.productName || payload.ProductName}</strong>
+          — ${payload.message || payload.Message}<br/><time>${when}</time>`;
+        logEl.prepend(li);
+      });
+
+      try {
+        await connection.start();
+        statusEl.textContent = 'Connected';
+        statusEl.className = 'ok';
+      } catch (err) {
+        statusEl.textContent = 'Hub connect failed';
+        statusEl.className = 'bad';
+      }
+    };
+  </script>
+</body>
+</html>
